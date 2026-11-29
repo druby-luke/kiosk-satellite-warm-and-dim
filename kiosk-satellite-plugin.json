@@ -1,0 +1,150 @@
+{
+  "schemaVersion": 1,
+  "id": "warm-and-dim",
+  "name": "Warm & Dim",
+  "version": "0.2.0",
+  "apiVersion": 1,
+  "minAndroidSdk": 25,
+  "minAppVersion": "2026.11.16",
+  "entryClass": "kiosk.nightlight.NightLightPlugin",
+  "description": "Turns Android's own Night Light and Extra dim on and off for a bedside kiosk: on a schedule, with the Clock's Night mode or while the screensaver shows. Needs Shizuku. Night Light works at the display level, so it covers the dashboard, settings, timers, Now Playing and every overlay.",
+  "author": "druby-luke",
+  "icon": "icon.png",
+  "license": "Apache-2.0",
+  "capabilities": [
+    "shizuku",
+    "entities",
+    "host.read"
+  ],
+  "settings": [
+    {
+      "key": "trigger",
+      "type": "select",
+      "title": "Turn on",
+      "default": "On a schedule",
+      "options": [
+        "On a schedule",
+        "With the Clock's Night mode",
+        "While the screensaver shows",
+        "Only by hand"
+      ],
+      "group": "When",
+      "description": "When the night light turns on by itself. Turning it on or off by hand, from Home Assistant or a gesture, holds until the next automatic change."
+    },
+    {
+      "key": "startTime",
+      "type": "string",
+      "title": "From",
+      "default": "22:00",
+      "group": "When",
+      "visibleWhen": {
+        "key": "trigger",
+        "equals": "On a schedule"
+      },
+      "description": "24-hour time, such as 22:00."
+    },
+    {
+      "key": "endTime",
+      "type": "string",
+      "title": "Until",
+      "default": "07:00",
+      "group": "When",
+      "visibleWhen": {
+        "key": "trigger",
+        "equals": "On a schedule"
+      },
+      "description": "24-hour time, such as 07:00. A time before From runs past midnight."
+    },
+    {
+      "key": "nightLight",
+      "type": "boolean",
+      "title": "Use Night Light",
+      "default": true,
+      "group": "Night Light",
+      "description": "Android's warm colour filter. It takes the blue out of everything on screen."
+    },
+    {
+      "key": "temperature",
+      "type": "number",
+      "title": "Colour temperature",
+      "default": 2850,
+      "min": 2000,
+      "max": 5000,
+      "step": 50,
+      "unit": "K",
+      "group": "Night Light",
+      "visibleWhen": {
+        "key": "nightLight",
+        "equals": true
+      },
+      "description": "Lower is warmer. Android keeps it within what the display supports."
+    },
+    {
+      "key": "extraDim",
+      "type": "boolean",
+      "title": "Use Extra dim",
+      "default": false,
+      "group": "Extra dim",
+      "description": "Android 12 and newer. Dims the screen below its lowest brightness."
+    },
+    {
+      "key": "extraDimLevel",
+      "type": "number",
+      "title": "Extra dim intensity",
+      "default": 40,
+      "min": 0,
+      "max": 100,
+      "step": 5,
+      "unit": "%",
+      "group": "Extra dim",
+      "visibleWhen": {
+        "key": "extraDim",
+        "equals": true
+      },
+      "description": "Higher is darker."
+    },
+    {
+      "key": "restoreOnStop",
+      "type": "boolean",
+      "title": "Turn off when the plugin stops",
+      "default": true,
+      "group": "General",
+      "description": "Turns Night Light and Extra dim off when the plugin is disabled, updated or removed."
+    }
+  ],
+  "commands": [
+    {
+      "id": "turnOn",
+      "title": "Turn the night light on"
+    },
+    {
+      "id": "turnOff",
+      "title": "Turn the night light off"
+    },
+    {
+      "id": "toggle",
+      "title": "Toggle the night light"
+    }
+  ],
+  "groups": [
+    {
+      "title": "When",
+      "readingsTitle": "Night light",
+      "readings": [
+        "switch.night_light",
+        "number.temperature",
+        "switch.extra_dim",
+        "number.extra_dim_level"
+      ]
+    },
+    {
+      "title": "Night Light"
+    },
+    {
+      "title": "Extra dim"
+    },
+    {
+      "title": "General"
+    }
+  ]
+}
