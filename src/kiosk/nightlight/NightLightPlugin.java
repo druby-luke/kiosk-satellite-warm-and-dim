@@ -2,6 +2,9 @@
 package kiosk.nightlight;
 
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -29,6 +32,9 @@ public final class NightLightPlugin implements KioskPlugin {
     static final String CLOCK_NIGHT = "With the Clock's Night mode";
     static final String SCREENSAVER = "While the screensaver shows";
     static final String MANUAL = "Only by hand";
+    static final String SUN = "From sunset to sunrise";
+    /** Home Assistant's sun entity. It knows the home location set in Home Assistant. */
+    static final String SUN_EVENT = "ha.entity.sun.sun";
 
     static final String NIGHT_ACTIVE = "night_display_activated";
     static final String NIGHT_TEMP = "night_display_color_temperature";
@@ -62,10 +68,19 @@ public final class NightLightPlugin implements KioskPlugin {
     private boolean useDim;
     private int dimLevel = 40;
     private boolean restoreOnStop = true;
+    private int sunsetOffset;
+    private int sunriseOffset;
 
     // Inputs from Kiosk Satellite.
     private boolean screensaverActive;
     private boolean clockNight;
+    /** Local sunset and sunrise in minutes after midnight from sun.sun, or -1 before Home Assistant sends them. */
+    private int sunset = -1;
+    private int sunrise = -1;
+    private String sunProblem;
+    private boolean sunSubscribed;
+    /** The time zone sun.sun's UTC times are shown in. Tests set their own. */
+    ZoneId zone = ZoneId.systemDefault();
 
     // Decision state.
     private Boolean override;
@@ -100,7 +115,9 @@ public final class NightLightPlugin implements KioskPlugin {
         pending = false;
         tickQueued = false;
         lastRequest = 0;
+        sunSubscribed = false;
         applySettings(settings);
+        followSun();
         publishNumbers();
         try {
             host.subscribe("screensaver.state");
@@ -128,6 +145,7 @@ public final class NightLightPlugin implements KioskPlugin {
     @Override
     public synchronized void configure(Map<String, Object> settings) {
         applySettings(settings);
+        followSun();
         // What counts as "on" can change with the settings, so the next read must not look like a change by hand.
         confirmed = null;
         publishNumbers();
@@ -152,6 +170,9 @@ public final class NightLightPlugin implements KioskPlugin {
             tickSoon();
         } else if ("ks.screensaver.appearance".equals(event)) {
             appearance(payload);
+        } else if (("ks." + SUN_EVENT).equals(event)) {
+            sun(payload);
+            tickSoon();
         } else if ("shizuku.state".equals(event)) {
             confirmed = null;
             tickSoon();
@@ -217,6 +238,7 @@ public final class NightLightPlugin implements KioskPlugin {
         if (SCHEDULE.equals(trigger)) return scheduleValid && inWindow(minutes(clock.get()), start, end);
         if (CLOCK_NIGHT.equals(trigger)) return clockNight;
         if (SCREENSAVER.equals(trigger)) return screensaverActive;
+        if (SUN.equals(trigger)) return sunKnown() && inWindow(minutes(clock.get()), sunStart(), sunEnd());
         return false;
     }
 
@@ -243,6 +265,65 @@ public final class NightLightPlugin implements KioskPlugin {
         tickSoon();
     }
 
+    private boolean sunKnown() {
+        return sunset >= 0 && sunrise >= 0;
+    }
+
+    private int sunStart() {
+        return Math.floorMod(sunset + sunsetOffset, 24 * 60);
+    }
+
+    private int sunEnd() {
+        return Math.floorMod(sunrise + sunriseOffset, 24 * 60);
+    }
+
+    /** Follow sun.sun only while the sunset trigger is chosen, so other setups never need Home Assistant. */
+    private void followSun() {
+        boolean want = SUN.equals(trigger);
+        if (want == sunSubscribed || host == null) return;
+        try {
+            if (want) {
+                host.subscribe(SUN_EVENT);
+            } else {
+                host.unsubscribe(SUN_EVENT);
+            }
+            sunSubscribed = want;
+        } catch (RuntimeException unavailable) {
+            sunProblem = "Home Assistant's sun.sun is unavailable: " + unavailable.getMessage();
+        }
+    }
+
+    /** Takes the next sunset and sunrise from sun.sun. Their time of day moves only a minute or two a day. */
+    void sun(Map<?, ?> payload) {
+        Object status = payload.get("status");
+        Object attributes = payload.get("attributes");
+        if (!"available".equals(status) || !(attributes instanceof Map)) {
+            // Keep the last times, so a short Home Assistant outage changes nothing.
+            sunProblem = "missing".equals(status) ? "Home Assistant has no sun.sun entity. Turn on its Sun integration."
+                : "not_configured".equals(status) ? "Connect Kiosk Satellite to Home Assistant to follow sunset and sunrise."
+                : sunKnown() ? null : "Waiting for sunset and sunrise from Home Assistant.";
+            return;
+        }
+        int setting = localMinutes(((Map<?, ?>) attributes).get("next_setting"));
+        int rising = localMinutes(((Map<?, ?>) attributes).get("next_rising"));
+        if (setting < 0 || rising < 0) {
+            sunProblem = sunKnown() ? null : "Home Assistant's sun.sun has no sunset or sunrise time.";
+            return;
+        }
+        sunset = setting;
+        sunrise = rising;
+        sunProblem = null;
+    }
+
+    private int localMinutes(Object value) {
+        if (!(value instanceof String)) return -1;
+        try {
+            return minutes(OffsetDateTime.parse((String) value).atZoneSameInstant(zone).toLocalTime());
+        } catch (DateTimeParseException invalid) {
+            return -1;
+        }
+    }
+
     private void appearance(Map<?, ?> payload) {
         clockNight = Boolean.TRUE.equals(payload.get("night"));
         if (payload.get("view") != null) screensaverActive = true;
@@ -257,6 +338,11 @@ public final class NightLightPlugin implements KioskPlugin {
         if (host == null || pending) return;
         if (!useNight && !useDim && !managedNight && !managedDim) {
             host.status("Turn on Night Light or Extra dim below.", false);
+            return;
+        }
+        if (SUN.equals(trigger) && !sunKnown()) {
+            // Without sunset and sunrise there is no decision yet: leave the screen as it is.
+            host.status(sunProblem != null ? sunProblem : "Waiting for sunset and sunrise from Home Assistant.", sunProblem != null);
             return;
         }
         Map<String, Object> state;
@@ -390,10 +476,13 @@ public final class NightLightPlugin implements KioskPlugin {
             why = "follows the Clock's Night mode";
         } else if (SCREENSAVER.equals(trigger)) {
             why = "follows the screensaver";
+        } else if (SUN.equals(trigger)) {
+            why = "sunset to sunrise, " + format(sunStart()) + " to " + format(sunEnd());
         } else {
             why = "only by hand";
         }
         String note = useDim && sdk < EXTRA_DIM_SDK ? " Extra dim needs Android 12 or newer." : "";
+        if (SUN.equals(trigger) && sunProblem != null) note += " " + sunProblem;
         host.status((on ? "On" : "Off") + ", " + why + "." + note, !scheduleValid && SCHEDULE.equals(trigger));
     }
 
@@ -442,7 +531,8 @@ public final class NightLightPlugin implements KioskPlugin {
 
     private void applySettings(Map<String, Object> settings) {
         Object value = settings.get("trigger");
-        trigger = SCHEDULE.equals(value) || CLOCK_NIGHT.equals(value) || SCREENSAVER.equals(value) || MANUAL.equals(value)
+        trigger = SCHEDULE.equals(value) || SUN.equals(value) || CLOCK_NIGHT.equals(value) || SCREENSAVER.equals(value)
+            || MANUAL.equals(value)
             ? (String) value : SCHEDULE;
         int parsedStart = parseTime(settings.get("startTime"));
         int parsedEnd = parseTime(settings.get("endTime"));
@@ -456,6 +546,8 @@ public final class NightLightPlugin implements KioskPlugin {
         useDim = Boolean.TRUE.equals(settings.get("extraDim"));
         dimLevel = clamp(round(settings.get("extraDimLevel"), 5, 40), 0, 100);
         restoreOnStop = !Boolean.FALSE.equals(settings.get("restoreOnStop"));
+        sunsetOffset = clamp(round(settings.get("sunsetOffset"), 5, 0), -180, 180);
+        sunriseOffset = clamp(round(settings.get("sunriseOffset"), 5, 0), -180, 180);
     }
 
     private void publishNumbers() {

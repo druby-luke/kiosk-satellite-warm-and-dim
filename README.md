@@ -6,7 +6,7 @@ Night Light works at the display level, so it covers everything on screen: the d
 
 ## What it does
 
-- **Turns on by itself:** on a schedule (22:00 to 07:00 by default), with the Clock screensaver's Night mode, or while the screensaver shows. You can also set it to only turn on by hand.
+- **Turns on by itself:** on a schedule (22:00 to 07:00 by default), from sunset to sunrise where you live, with the Clock screensaver's Night mode, or while the screensaver shows. You can also set it to only turn on by hand.
 - **Night Light:** Android's warm colour filter, with a colour temperature slider.
 - **Extra dim (Android 12 and newer):** dims the screen below its lowest brightness, with an intensity slider.
 - **By hand:** Turn on, Turn off and Toggle actions for gestures, the drawer and Home Assistant buttons. A change by hand holds until the next automatic change, the same way Android's own Night Light schedule works. A change from the Quick Settings tile counts as a change by hand, so the plugin never switches it straight back.
@@ -16,7 +16,8 @@ Night Light works at the display level, so it covers everything on screen: the d
 ## Requirements
 
 - Kiosk Satellite 2026.11.16 or newer.
-- Android 7.1 or newer for Night Light, Android 12 or newer for Extra dim.
+- Android 8 or newer for Night Light, Android 12 or newer for Extra dim.
+- For **From sunset to sunrise**: Kiosk Satellite connected to Home Assistant, with Home Assistant's Sun integration (`sun.sun`, on by default). It uses the home location set in Home Assistant, so you never type in coordinates.
 - [Shizuku](https://shizuku.rikka.app/guide/setup/) running, with Kiosk Satellite allowed under **Settings > Device > Shizuku**. The plugin uses it to run `settings put secure ...`. It never asks for permissions itself.
 - A display that supports Android's colour transform. Some GPU drivers ignore it. To check, run `adb shell settings put secure night_display_activated 1`. If the screen doesn't turn warm, this plugin can't help on that device.
 
@@ -24,8 +25,9 @@ Night Light works at the display level, so it covers everything on screen: the d
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Turn on | On a schedule | On a schedule, With the Clock's Night mode, While the screensaver shows or Only by hand |
+| Turn on | On a schedule | On a schedule, From sunset to sunrise, With the Clock's Night mode, While the screensaver shows or Only by hand |
 | From / Until | 22:00 / 07:00 | The schedule, in 24-hour time. An Until before From runs past midnight |
+| Start after sunset / End after sunrise | 0 / 0 min | Move the sunset to sunrise window, from 180 minutes earlier to 180 minutes later. A negative number is earlier |
 | Use Night Light | On | Android's warm colour filter |
 | Colour temperature | 2850 K | Lower is warmer. Android keeps it within what the display supports |
 | Use Extra dim | Off | Android 12 and newer |
@@ -38,7 +40,7 @@ The plugin sends no data anywhere and makes no network requests. It declares:
 
 - `shizuku` to read and write Android's Night Light and Extra dim settings, listed below.
 - `entities` for the Home Assistant switches and numbers.
-- `host.read` to follow the screensaver and the Clock's Night mode.
+- `host.read` to follow the screensaver and the Clock's Night mode, and to read the sunset and sunrise times of Home Assistant's `sun.sun` for **From sunset to sunrise**. It reads `sun.sun` only while that is chosen.
 
 It reads nothing else from the kiosk.
 

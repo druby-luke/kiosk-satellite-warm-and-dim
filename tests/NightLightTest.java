@@ -24,6 +24,7 @@ public final class NightLightTest {
         extraDimOnlyOnAndroid12();
         homeAssistantSwitchAndNumbers();
         extraDimSwitch();
+        sunsetToSunrise();
         stopTurnsItOff();
         noShizukuReportsStatus();
         invalidTimes();
@@ -177,6 +178,60 @@ public final class NightLightTest {
         check("no Extra dim switch on Android 11", !android11.host.switches.containsKey("extra_dim"));
     }
 
+    static Map<String, Object> sunPayload(String status, String setting, String rising) {
+        Map<String, Object> attributes = new HashMap<>();
+        if (setting != null) attributes.put("next_setting", setting);
+        if (rising != null) attributes.put("next_rising", rising);
+        Map<String, Object> payload = new HashMap<>();
+        payload.put("status", status);
+        payload.put("state", "below_horizon");
+        payload.put("attributes", attributes);
+        return payload;
+    }
+
+    static void sunsetToSunrise() throws Exception {
+        Map<String, Object> settings = settings();
+        settings.put("trigger", NightLightPlugin.SUN);
+        Rig rig = new Rig(31, "18:00");
+        rig.plugin.zone = java.time.ZoneId.of("Europe/Amsterdam");
+        rig.host.secure.put("night_display_activated", "1");
+        rig.start(settings);
+        check("follows sun.sun", rig.host.subscriptions.contains("ha.entity.sun.sun"));
+        rig.sync();
+        check("leaves the screen alone before Home Assistant answers", "1".equals(rig.host.secure.get("night_display_activated")));
+        // Amsterdam in winter is UTC+1: sunset 16:30, sunrise 08:40.
+        rig.plugin.onEvent("ks.ha.entity.sun.sun",
+            sunPayload("available", "2026-11-30T15:30:12.123456+00:00", "2026-11-30T07:40:00+00:00"));
+        rig.sync();
+        check("on after sunset", "1".equals(rig.host.secure.get("night_display_activated")));
+        check("status names the sun times", rig.host.lastStatus.contains("16:30 to 08:40"));
+        rig.now = LocalTime.parse("09:00");
+        rig.sync();
+        check("off after sunrise", "0".equals(rig.host.secure.get("night_display_activated")));
+        rig.now = LocalTime.parse("16:20");
+        rig.sync();
+        check("still off just before sunset", "0".equals(rig.host.secure.get("night_display_activated")));
+        settings.put("sunsetOffset", -15);
+        rig.plugin.configure(settings);
+        rig.sync();
+        check("offset starts it 15 minutes before sunset", "1".equals(rig.host.secure.get("night_display_activated")));
+        rig.plugin.onEvent("ks.ha.entity.sun.sun", sunPayload("disconnected", null, null));
+        rig.sync();
+        check("keeps the last times while Home Assistant is away", "1".equals(rig.host.secure.get("night_display_activated")));
+        settings.put("trigger", NightLightPlugin.SCHEDULE);
+        rig.plugin.configure(settings);
+        check("stops following sun.sun for another trigger", !rig.host.subscriptions.contains("ha.entity.sun.sun"));
+
+        Rig missing = new Rig(31, "23:00");
+        Map<String, Object> sun = settings();
+        sun.put("trigger", NightLightPlugin.SUN);
+        missing.start(sun);
+        missing.plugin.onEvent("ks.ha.entity.sun.sun", sunPayload("missing", null, null));
+        missing.sync();
+        check("explains a missing sun.sun", missing.host.lastStatus.contains("Sun integration"));
+        check("does not touch the screen without sun times", !missing.host.secure.containsKey("night_display_activated"));
+    }
+
     static void stopTurnsItOff() throws Exception {
         Rig rig = new Rig(31, "23:00");
         rig.start(settings());
@@ -290,6 +345,7 @@ public final class NightLightTest {
         @Override public void log(String message) {}
         @Override public void status(String message, boolean error) { lastStatus = message; lastStatusError = error; }
         @Override public void subscribe(String event) { subscriptions.add(event); }
+        @Override public void unsubscribe(String event) { subscriptions.remove(event); }
         @Override public void executeCommand(String command, Map<String, Object> arguments, CommandCallback callback) {
             callback.onResult(false, null, "not in tests");
         }

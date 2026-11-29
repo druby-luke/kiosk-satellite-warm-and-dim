@@ -2,12 +2,12 @@
   "schemaVersion": 1,
   "id": "warm-and-dim",
   "name": "Warm & Dim",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "apiVersion": 1,
-  "minAndroidSdk": 25,
+  "minAndroidSdk": 26,
   "minAppVersion": "2026.11.16",
   "entryClass": "kiosk.nightlight.NightLightPlugin",
-  "description": "Turns Android's own Night Light and Extra dim on and off for a bedside kiosk: on a schedule, with the Clock's Night mode or while the screensaver shows. Needs Shizuku. Night Light works at the display level, so it covers the dashboard, settings, timers, Now Playing and every overlay.",
+  "description": "Turns Android's own Night Light and Extra dim on and off for a bedside kiosk: on a schedule, from sunset to sunrise, with the Clock's Night mode or while the screensaver shows. Needs Shizuku. Night Light works at the display level, so it covers the dashboard, settings, timers, Now Playing and every overlay.",
   "author": "druby-luke",
   "icon": "icon.png",
   "license": "Apache-2.0",
@@ -24,6 +24,7 @@
       "default": "On a schedule",
       "options": [
         "On a schedule",
+        "From sunset to sunrise",
         "With the Clock's Night mode",
         "While the screensaver shows",
         "Only by hand"
@@ -54,6 +55,38 @@
         "equals": "On a schedule"
       },
       "description": "24-hour time, such as 07:00. A time before From runs past midnight."
+    },
+    {
+      "key": "sunsetOffset",
+      "type": "number",
+      "title": "Start after sunset",
+      "default": 0,
+      "min": -180,
+      "max": 180,
+      "step": 5,
+      "unit": "min",
+      "group": "When",
+      "visibleWhen": {
+        "key": "trigger",
+        "equals": "From sunset to sunrise"
+      },
+      "description": "Minutes after sunset. A negative number starts before sunset. Sunset and sunrise come from Home Assistant's sun.sun, so they follow the home location set in Home Assistant."
+    },
+    {
+      "key": "sunriseOffset",
+      "type": "number",
+      "title": "End after sunrise",
+      "default": 0,
+      "min": -180,
+      "max": 180,
+      "step": 5,
+      "unit": "min",
+      "group": "When",
+      "visibleWhen": {
+        "key": "trigger",
+        "equals": "From sunset to sunrise"
+      },
+      "description": "Minutes after sunrise. A negative number ends before sunrise."
     },
     {
       "key": "nightLight",
