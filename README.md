@@ -9,7 +9,7 @@ Night Light works at the display level, so it covers everything on screen: the d
 - **Turns on by itself:** on a schedule (22:00 to 07:00 by default), from sunset to sunrise where you live, with the Clock screensaver's Night mode, or while the screensaver shows. You can also set it to only turn on by hand.
 - **Night Light:** Android's warm colour filter, with a colour temperature slider.
 - **Extra dim (Android 12 and newer):** dims the screen below its lowest brightness, with an intensity slider.
-- **By hand:** Turn on, Turn off and Toggle actions for gestures, the drawer and Home Assistant buttons. A change by hand holds until the next automatic change, the same way Android's own Night Light schedule works. A change from the Quick Settings tile counts as a change by hand, so the plugin never switches it straight back.
+- **By hand:** Turn on, Turn off and Toggle actions for gestures, the drawer and Home Assistant buttons. A change by hand holds until the next automatic change, the same way Android's own Night Light schedule works. A change from a Quick Settings tile counts as a change by hand, for Night Light and Extra dim each, so the plugin never switches it straight back.
 - **Home Assistant:** with ESPHome and plugin entities on, you get a **Night light** switch, a **Night light temperature** number, an **Extra dim** switch and an **Extra dim intensity** number. The Extra dim switch is the same as **Use Extra dim** in the settings: it chooses whether the night light also dims the screen.
 - **Clean up:** turns Night Light and Extra dim off when the plugin is disabled, updated or removed. You can switch this off.
 
@@ -56,7 +56,7 @@ settings get secure reduce_bright_colors_level
 settings put secure <one of the above> <number>
 ```
 
-It reads them every 15 seconds and right after any change, and it only writes what differs.
+It reads them right after anything that can change the decision, such as the start or end of the schedule, a screensaver change or a setting. The clock itself is checked once a minute without running a command. While the screen is on it also reads them every two minutes, to notice a change from Quick Settings. While the screen is off it reads nothing until the next scheduled change. It only writes what differs.
 
 ## Installation
 

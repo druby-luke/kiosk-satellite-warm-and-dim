@@ -8,6 +8,7 @@ import java.time.format.DateTimeParseException;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -24,8 +25,9 @@ import me.jxl.kiosk.plugins.PluginHost;
  *
  * <p>The plugin decides whether the night light should be on (schedule, Clock Night mode, screensaver or by
  * hand), reads the four secure settings, and writes only the ones that differ. A change made outside the
- * plugin, such as the Quick Settings tile, is taken as a manual choice that holds until the next automatic
- * change, so the plugin never fights the user.
+ * plugin, such as a Quick Settings tile, is taken as a manual choice for that one feature that holds until the
+ * next automatic change, so the plugin never fights the user. The clock is checked without running a command;
+ * the device is read when the decision changes, after events, and every two minutes while the screen is on.
  */
 public final class NightLightPlugin implements KioskPlugin {
     static final String SCHEDULE = "On a schedule";
@@ -43,7 +45,10 @@ public final class NightLightPlugin implements KioskPlugin {
 
     /** Android 12, the first release with Extra dim. */
     static final int EXTRA_DIM_SDK = 31;
-    private static final long TICK_SECONDS = 15;
+    /** How often the plugin checks the clock. This runs no command. */
+    private static final long CHECK_SECONDS = 60;
+    /** How often the plugin reads the device while the screen is on, to notice a change from Quick Settings. */
+    static final long SYNC_MS = 120_000;
     private static final long SPACING_MS = 300;
     private static final int TIMEOUT_MS = 4000;
 
@@ -85,8 +90,17 @@ public final class NightLightPlugin implements KioskPlugin {
     // Decision state.
     private Boolean override;
     private Boolean lastAuto;
-    /** The night light state as last confirmed on the device, or null before the first read. */
-    private Boolean confirmed;
+    /** Night Light and Extra dim as last confirmed on the device, or null before the first read. */
+    private Boolean confirmedNight;
+    private Boolean confirmedDim;
+    /**
+     * A change made outside the plugin, such as a Quick Settings tile, to just one of the two. It holds until the
+     * next automatic change, so switching off only Extra dim from Quick Settings is not switched straight back.
+     */
+    private Boolean holdNight;
+    private Boolean holdDim;
+    private boolean screenOn = true;
+    private long lastRead;
     private boolean managedNight;
     private boolean managedDim;
     private boolean pending;
@@ -111,10 +125,14 @@ public final class NightLightPlugin implements KioskPlugin {
         sdk = sdkSupplier.getAsInt();
         override = null;
         lastAuto = null;
-        confirmed = null;
+        forget();
+        holdNight = null;
+        holdDim = null;
+        screenOn = true;
         pending = false;
         tickQueued = false;
         lastRequest = 0;
+        lastRead = 0;
         sunSubscribed = false;
         applySettings(settings);
         followSun();
@@ -122,11 +140,17 @@ public final class NightLightPlugin implements KioskPlugin {
         try {
             host.subscribe("screensaver.state");
             host.subscribe("screensaver.appearance");
+            host.subscribe("screen.state");
             final long mine = session;
             host.executeCommand("getScreensaverAppearance", Collections.<String, Object>emptyMap(), (ok, data, error) -> {
                 synchronized (NightLightPlugin.this) {
                     if (mine != session || !ok || !(data instanceof Map)) return;
                     appearance((Map<?, ?>) data);
+                }
+            });
+            host.executeCommand("isScreenOn", Collections.<String, Object>emptyMap(), (ok, data, error) -> {
+                synchronized (NightLightPlugin.this) {
+                    if (mine == session && ok && data instanceof Boolean) screenOn = (Boolean) data;
                 }
             });
         } catch (RuntimeException unavailable) {
@@ -138,7 +162,7 @@ public final class NightLightPlugin implements KioskPlugin {
                 thread.setDaemon(true);
                 return thread;
             });
-            scheduler.scheduleWithFixedDelay(this::tick, 1, TICK_SECONDS, TimeUnit.SECONDS);
+            scheduler.scheduleWithFixedDelay(this::check, 1, CHECK_SECONDS, TimeUnit.SECONDS);
         }
     }
 
@@ -147,7 +171,7 @@ public final class NightLightPlugin implements KioskPlugin {
         applySettings(settings);
         followSun();
         // What counts as "on" can change with the settings, so the next read must not look like a change by hand.
-        confirmed = null;
+        forget();
         publishNumbers();
         tickSoon();
     }
@@ -173,8 +197,11 @@ public final class NightLightPlugin implements KioskPlugin {
         } else if (("ks." + SUN_EVENT).equals(event)) {
             sun(payload);
             tickSoon();
+        } else if ("ks.screen.state".equals(event)) {
+            // While the screen is off nobody can reach Quick Settings, so the regular read can wait.
+            screenOn = !Boolean.FALSE.equals(payload.get("on"));
         } else if ("shizuku.state".equals(event)) {
-            confirmed = null;
+            forget();
             tickSoon();
         } else if ("switch.night_light".equals(event)) {
             setByHand(Boolean.TRUE.equals(payload.get("on")));
@@ -187,7 +214,7 @@ public final class NightLightPlugin implements KioskPlugin {
             useDim = Boolean.TRUE.equals(payload.get("on"));
             save("extraDim", useDim);
             // What counts as "on" changes with this, so the next read must not look like a change by hand.
-            confirmed = null;
+            forget();
             publishNumbers();
             tickSoon();
         } else if ("number.extra_dim_level".equals(event)) {
@@ -210,7 +237,8 @@ public final class NightLightPlugin implements KioskPlugin {
             tickQueued = false;
             owner = host;
             host = null;
-            if (owner != null && restoreOnStop && (managedNight || managedDim || Boolean.TRUE.equals(confirmed))) {
+            if (owner != null && restoreOnStop && (managedNight || managedDim || Boolean.TRUE.equals(confirmedNight)
+                || Boolean.TRUE.equals(confirmedDim))) {
                 StringBuilder script = new StringBuilder();
                 if (useNight || managedNight) append(script, NIGHT_ACTIVE, 0);
                 if (sdk >= EXTRA_DIM_SDK && (useDim || managedDim)) append(script, DIM_ACTIVE, 0);
@@ -248,6 +276,8 @@ public final class NightLightPlugin implements KioskPlugin {
         if (lastAuto == null || lastAuto != auto) {
             // An automatic change ends any choice made by hand, like Android's own Night Light schedule.
             override = null;
+            holdNight = null;
+            holdDim = null;
             lastAuto = auto;
         }
         return override != null ? override : auto;
@@ -262,6 +292,8 @@ public final class NightLightPlugin implements KioskPlugin {
     private void setByHand(boolean on) {
         desired();
         override = on;
+        holdNight = null;
+        holdDim = null;
         tickSoon();
     }
 
@@ -332,7 +364,27 @@ public final class NightLightPlugin implements KioskPlugin {
 
     // ---- Sync with the device ----
 
-    /** Read the four settings, then write what differs. Runs on the plugin's scheduler. */
+    /**
+     * Runs every minute and starts no command by itself. It reads the device only when the decision no longer
+     * matches what the device was last seen to show, such as at the start or end of the schedule, or every two
+     * minutes while the screen is on, to notice a change from Quick Settings. Events read straight away.
+     */
+    synchronized void check() {
+        if (host == null || pending || tickQueued) return;
+        boolean syncDue = lastRead == 0 || nanos.getAsLong() - lastRead >= TimeUnit.MILLISECONDS.toNanos(SYNC_MS);
+        if (!known()) {
+            // Nothing confirmed yet, for example while Shizuku is not ready: retry at the slower pace.
+            if (syncDue) tick();
+            return;
+        }
+        boolean want = desired();
+        boolean dimUsed = sdk >= EXTRA_DIM_SDK && useDim;
+        boolean changed = (useNight && !Objects.equals(confirmedNight, nightTarget(want)))
+            || (dimUsed && !Objects.equals(confirmedDim, dimTarget(want)));
+        if (changed || (screenOn && syncDue)) tick();
+    }
+
+    /** Read the four settings, then write what differs. */
     synchronized void tick() {
         tickQueued = false;
         if (host == null || pending) return;
@@ -353,7 +405,7 @@ public final class NightLightPlugin implements KioskPlugin {
             return;
         }
         if (!Boolean.TRUE.equals(state.get("granted"))) {
-            confirmed = null;
+            forget();
             host.status("permission_required".equals(state.get("status")) || "denied".equals(state.get("status"))
                 ? "Allow Kiosk Satellite under Shizuku access to let the plugin change Night Light."
                 : "Start Shizuku and allow Kiosk Satellite under Shizuku access.", true);
@@ -367,6 +419,7 @@ public final class NightLightPlugin implements KioskPlugin {
         final long mine = session;
         pending = true;
         lastRequest = nanos.getAsLong();
+        lastRead = lastRequest;
         try {
             owner.executeShizuku(shell("settings get secure " + NIGHT_ACTIVE + "; settings get secure " + NIGHT_TEMP
                 + "; settings get secure " + DIM_ACTIVE + "; settings get secure " + DIM_LEVEL), TIMEOUT_MS,
@@ -388,44 +441,63 @@ public final class NightLightPlugin implements KioskPlugin {
     /** Compare what the device shows with what the plugin wants and write the difference. */
     void reconcile(Readout read) {
         boolean dimAvailable = sdk >= EXTRA_DIM_SDK;
-        boolean actual = (useNight && read.nightActive == 1) || (dimAvailable && useDim && read.dimActive == 1);
-        if (confirmed == null && MANUAL.equals(trigger) && override == null) {
+        boolean dimUsed = dimAvailable && useDim;
+        boolean nightOn = read.nightActive == 1;
+        boolean dimOn = dimAvailable && read.dimActive == 1;
+        if (!known() && MANUAL.equals(trigger) && override == null) {
             // Only by hand: start from what the screen shows instead of switching the user's Night Light off.
             desired();
-            override = actual;
-        } else if (confirmed != null && actual != confirmed) {
-            // Someone switched it outside the plugin, such as from Quick Settings. Keep their choice until the
-            // next automatic change instead of switching it straight back.
-            desired();
-            override = actual;
+            override = (useNight && nightOn) || (dimUsed && dimOn);
         }
         boolean want = desired();
+        // Someone switched one of them outside the plugin, such as from Quick Settings. Keep their choice until
+        // the next automatic change instead of switching it straight back.
+        if (useNight && confirmedNight != null && nightOn != confirmedNight) holdNight = nightOn;
+        if (dimUsed && confirmedDim != null && dimOn != confirmedDim) holdDim = dimOn;
+        boolean night = nightTarget(want);
+        boolean dim = dimTarget(want);
 
         StringBuilder script = new StringBuilder();
         if (useNight) {
-            if (want && read.nightTemp != temperature) append(script, NIGHT_TEMP, temperature);
-            if (read.nightActive != (want ? 1 : 0)) append(script, NIGHT_ACTIVE, want ? 1 : 0);
-        } else if (managedNight && read.nightActive == 1) {
+            if (night && read.nightTemp != temperature) append(script, NIGHT_TEMP, temperature);
+            if (nightOn != night) append(script, NIGHT_ACTIVE, night ? 1 : 0);
+        } else if (managedNight && nightOn) {
             append(script, NIGHT_ACTIVE, 0);
         }
         if (dimAvailable) {
             if (useDim) {
-                if (want && read.dimLevel != dimLevel) append(script, DIM_LEVEL, dimLevel);
-                if (read.dimActive != (want ? 1 : 0)) append(script, DIM_ACTIVE, want ? 1 : 0);
-            } else if (managedDim && read.dimActive == 1) {
+                if (dim && read.dimLevel != dimLevel) append(script, DIM_LEVEL, dimLevel);
+                if (dimOn != dim) append(script, DIM_ACTIVE, dim ? 1 : 0);
+            } else if (managedDim && dimOn) {
                 append(script, DIM_ACTIVE, 0);
             }
         }
         if (script.length() == 0) {
-            managedNight = useNight;
-            managedDim = dimAvailable && useDim;
-            confirm(want);
+            confirm(night, dim);
             return;
         }
-        write(script.toString(), want);
+        write(script.toString(), night, dim);
     }
 
-    private void write(String script, boolean want) {
+    private boolean nightTarget(boolean want) {
+        return holdNight != null ? holdNight : want;
+    }
+
+    private boolean dimTarget(boolean want) {
+        return holdDim != null ? holdDim : want;
+    }
+
+    private boolean known() {
+        return confirmedNight != null || confirmedDim != null;
+    }
+
+    /** Forget what the device showed, so the next read is taken as it is and not as a change by hand. */
+    private void forget() {
+        confirmedNight = null;
+        confirmedDim = null;
+    }
+
+    private void write(String script, boolean night, boolean dim) {
         if (host == null) return;
         final long mine = session;
         if (!spaced()) {
@@ -436,14 +508,12 @@ public final class NightLightPlugin implements KioskPlugin {
                 synchronized (NightLightPlugin.this) {
                     if (mine != session) return;
                     pending = false;
-                    write(script, want);
+                    write(script, night, dim);
                 }
             });
             return;
         }
         final PluginHost owner = host;
-        final boolean night = useNight;
-        final boolean dim = sdk >= EXTRA_DIM_SDK && useDim;
         pending = true;
         lastRequest = nanos.getAsLong();
         try {
@@ -452,9 +522,7 @@ public final class NightLightPlugin implements KioskPlugin {
                     if (mine != session) return;
                     pending = false;
                     if (output(ok, data, error, "change") == null) return;
-                    managedNight = night;
-                    managedDim = dim;
-                    confirm(want);
+                    confirm(night, dim);
                 }
             });
         } catch (RuntimeException failure) {
@@ -463,12 +531,17 @@ public final class NightLightPlugin implements KioskPlugin {
         }
     }
 
-    private void confirm(boolean on) {
-        confirmed = on;
+    private void confirm(boolean night, boolean dim) {
+        boolean dimUsed = sdk >= EXTRA_DIM_SDK && useDim;
+        managedNight = useNight;
+        managedDim = dimUsed;
+        confirmedNight = useNight ? night : null;
+        confirmedDim = dimUsed ? dim : null;
+        boolean on = (useNight && night) || (dimUsed && dim);
         if (host == null) return;
         host.publishSwitch("night_light", "Night light", on);
         String why;
-        if (override != null) {
+        if (override != null || holdNight != null || holdDim != null) {
             why = "set by hand until the next automatic change";
         } else if (SCHEDULE.equals(trigger)) {
             why = scheduleValid ? "schedule " + format(start) + " to " + format(end) : "the schedule times are not valid";

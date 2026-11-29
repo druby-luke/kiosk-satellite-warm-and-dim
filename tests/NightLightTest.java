@@ -25,6 +25,9 @@ public final class NightLightTest {
         homeAssistantSwitchAndNumbers();
         extraDimSwitch();
         sunsetToSunrise();
+        idleReadsEveryTwoMinutes();
+        noReadsWhileScreenOff();
+        quickSettingsExtraDimIsNotFoughtBack();
         stopTurnsItOff();
         noShizukuReportsStatus();
         invalidTimes();
@@ -232,6 +235,68 @@ public final class NightLightTest {
         check("does not touch the screen without sun times", !missing.host.secure.containsKey("night_display_activated"));
     }
 
+    static void idleReadsEveryTwoMinutes() {
+        Rig rig = new Rig(31, "12:00");
+        rig.start(settings());
+        rig.sync();
+        rig.host.shells = 0;
+        rig.idle(10 * 60);
+        check("one read every two minutes while idle with the screen on",
+            rig.host.shells >= 4 && rig.host.shells <= 6);
+        rig.host.secure.put("night_display_activated", "1");
+        rig.idle(120);
+        check("a change from Quick Settings shows within two minutes", Boolean.TRUE.equals(rig.host.switches.get("night_light")));
+        check("and is kept", "1".equals(rig.host.secure.get("night_display_activated")));
+    }
+
+    static void noReadsWhileScreenOff() {
+        Rig rig = new Rig(31, "21:00");
+        rig.start(settings());
+        rig.sync();
+        Map<String, Object> off = new HashMap<>();
+        off.put("on", false);
+        rig.plugin.onEvent("ks.screen.state", off);
+        rig.host.shells = 0;
+        rig.idle(30 * 60);
+        check("no commands while the screen is off and nothing changes", rig.host.shells == 0);
+        rig.now = LocalTime.parse("22:00");
+        rig.idle(60);
+        check("the schedule still starts on time with the screen off", "1".equals(rig.host.secure.get("night_display_activated")));
+        check("with one read and one write", rig.host.shells == 2);
+        rig.now = LocalTime.parse("22:30");
+        rig.host.shells = 0;
+        rig.idle(30 * 60);
+        check("quiet again afterwards", rig.host.shells == 0);
+        Map<String, Object> on = new HashMap<>();
+        on.put("on", true);
+        rig.plugin.onEvent("ks.screen.state", on);
+        rig.idle(60);
+        check("reads again once the screen is on", rig.host.shells == 1);
+    }
+
+    static void quickSettingsExtraDimIsNotFoughtBack() {
+        Map<String, Object> settings = settings();
+        settings.put("extraDim", true);
+        Rig rig = new Rig(31, "23:00");
+        rig.start(settings);
+        rig.sync();
+        check("both on at night", "1".equals(rig.host.secure.get("night_display_activated"))
+            && "1".equals(rig.host.secure.get("reduce_bright_colors_activated")));
+        rig.host.secure.put("reduce_bright_colors_activated", "0");
+        rig.idle(2 * 60);
+        check("Extra dim switched off in Quick Settings stays off", "0".equals(rig.host.secure.get("reduce_bright_colors_activated")));
+        check("Night Light stays on", "1".equals(rig.host.secure.get("night_display_activated")));
+        check("the night light switch still shows on", Boolean.TRUE.equals(rig.host.switches.get("night_light")));
+        rig.now = LocalTime.parse("07:30");
+        rig.idle(60);
+        check("both off in the morning", "0".equals(rig.host.secure.get("night_display_activated"))
+            && "0".equals(rig.host.secure.get("reduce_bright_colors_activated")));
+        rig.now = LocalTime.parse("22:30");
+        rig.idle(60);
+        check("both on again the next night", "1".equals(rig.host.secure.get("night_display_activated"))
+            && "1".equals(rig.host.secure.get("reduce_bright_colors_activated")));
+    }
+
     static void stopTurnsItOff() throws Exception {
         Rig rig = new Rig(31, "23:00");
         rig.start(settings());
@@ -315,6 +380,24 @@ public final class NightLightTest {
             plugin.start(host, settings);
         }
 
+        /** Let the given seconds pass in one minute steps, the way the plugin's own scheduler calls check(). */
+        void idle(int seconds) {
+            for (int passed = 0; passed < seconds; passed += 60) {
+                nanos += 60_000_000_000L;
+                plugin.check();
+                drain();
+            }
+        }
+
+        void drain() {
+            for (int round = 0; round < 20 && !queued.isEmpty(); round++) {
+                nanos += 1_000_000_000L;
+                List<Runnable> batch = new ArrayList<>(queued);
+                queued.clear();
+                for (Runnable task : batch) task.run();
+            }
+        }
+
         /** Advance time past the command spacing and run ticks and queued tasks until nothing is left. */
         void sync() {
             for (int round = 0; round < 20; round++) {
@@ -337,6 +420,7 @@ public final class NightLightTest {
         final Map<String, Object> saved = new HashMap<>();
         final List<String> subscriptions = new ArrayList<>();
         boolean granted = true;
+        int shells;
         String lastStatus = "";
         boolean lastStatusError;
 
@@ -365,6 +449,7 @@ public final class NightLightTest {
 
         @Override public void executeShizuku(String[] command, int timeoutMs, CommandCallback callback) {
             if (!granted) throw new IllegalStateException("no access");
+            shells++;
             check("runs through sh -c", command.length == 3 && "/system/bin/sh".equals(command[0]) && "-c".equals(command[1]));
             StringBuilder out = new StringBuilder();
             Matcher put = PUT.matcher(command[2]);
